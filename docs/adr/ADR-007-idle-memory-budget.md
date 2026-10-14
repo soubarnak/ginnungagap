@@ -5,6 +5,7 @@
 - Amended: 2026-10-12 (D5). The attribution rule counts ginn's helpers. The S-05r PASS covers the realm and the catatonit pause only. The services-on mitigations are create-time mounts and environment, not files in realm /etc (CR-007). Those forms are unmeasured until S-05s. `xdg-dbus-proxy` has a per-realm lifetime. NFR-021 is placed in T7.7.
 - Amended: 2026-10-12 (D6). Mitigation (a) is the journald drop-in, mounted read-only. It replaces the tmpfs journal of D5. The S-05r content is the drop-in, measured as an image layer. The S-05s criterion is restated. Podman's mountpoint stubs are podman's writes (CR-007). The proxy claim is marked as not measured. No threshold or mitigation set changes.
 - Amended: 2026-10-12 (D7). Status qualifier added. The S-05s check now includes `systemctl show -p LoadState,ActiveState` for each masked unit, which must print `masked` and `inactive`, because an in-range median alone does not show that the masks took effect. No threshold or mitigation set changes.
+- Amended: 2026-10-14 (relay helpers, ADR-014). The services-on exec relay adds two helpers to the attribution rule: `ginn-exec-relay`, the per-user listener, and `ginn-exec-worker`, one short-lived worker per relayed request. Both count once per user, like the pause process, and not per realm. Their term in the NFR-021 total for five idle realms is pending gate G11, so that total is not yet measured with the relay. The helper list at line 31 carries the same note. No threshold or mitigation set changes.
 
 ## Context
 
@@ -28,7 +29,7 @@ Attribution rule. The budget counts four kinds of process:
 
 - Every realm process: conmon, the container init and its children.
 - ginn's rootless pause process. podman starts it as `catatonit -P` when catatonit exists at `/usr/libexec/podman/catatonit` (S-05b). ginn pins `XDG_RUNTIME_DIR` to `/run/ginn/<uid>` (ADR-004), so the pause is ginn's own. All of one user's realms share it. The budget counts it once per realm. That is the worst case, because a realm that runs alone pays the full pause.
-- ginn's helpers: `ginn-watch`, `ginn-idle`, `runsv` and `ginn-wait`. NFR-002 and NFR-003 count every process attributable to ginn and the runtime, so these count too. `runsv` is runit's per-service supervisor, and `ginn-wait` is the process runit supervises (roadmap, native helpers).
+- ginn's helpers: `ginn-watch`, `ginn-idle`, `runsv` and `ginn-wait`. NFR-002 and NFR-003 count every process attributable to ginn and the runtime, so these count too. `runsv` is runit's per-service supervisor, and `ginn-wait` is the process runit supervises (roadmap, native helpers). Amended 2026-10-14 (ADR-014): the relay adds `ginn-exec-relay`, the per-user listener, and `ginn-exec-worker`, one short-lived worker per relayed request. The listener counts once per user, like the pause process, in the NFR-021 total for five idle realms, and not in any per-realm NFR-003 figure. A worker exists only while a relayed request runs, so the idle total is not charged for it. The NFR-021 relay term is pending G11. Until G11 runs, ADR-014 uses the single VmRSS sample of `ginn-wait` (1536 KiB) as an upper estimate.
 - Not counted: user apps. The runit user supervisor `runsvdir`, which Host Setup starts, is outside this budget. NFR-001 gives it its own limit of 1 MiB.
 
 ## Decision
