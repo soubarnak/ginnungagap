@@ -230,7 +230,7 @@ reason = "the services-off create argv carries --init, a keep-alive entrypoint a
 id = "FR-083"
 milestone = "M7"
 partial = true
-reason = "AC-1 (a services change keeps htop and makes systemd PID 1) FAIL on arch on the glibc host: the lazy rebuild's grant attach runs from the CLI session and is deferred (F2/F7). The mode record and the rebuild are unit-tested (tests/unit/test_ops_service.py, test_ops_rebuild.py, test_cli_services.py)."
+reason = "AC-1 (a services change keeps htop and makes systemd PID 1) FAIL on arch on the glibc host: the lazy rebuild's grant attach runs from the CLI session and is deferred (F2/F7). The mode record and the rebuild are unit-tested (tests/unit/test_ops_service.py, test_ops_rebuild.py, test_cli_services.py). Gap F15 (spikes/results/T7.7-services-real.md, section 10): after services on, ginn start can return GINN-E-SERVICE-TIMEOUT after 60 s while runit still brings the realm up; the SRS sets no bound, and the gate tolerates it through start_after_rebuild."
 
 [[deferred]]
 id = "FR-100"

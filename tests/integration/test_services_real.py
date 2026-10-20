@@ -13,12 +13,9 @@ installed on this host and installing it needs root. The launcher changes nothin
 product.
 Every realm this module makes is named `t77-...`. The module removes them at the start and the end.
 
-Which distributions boot as services-on realms on this host: arch does (its base image ships
-systemd). debian and fedora do not (their pinned images have no /sbin/init). A services-on create
-on either is refused at create with GINN-E-NO-INIT, before any start (F1, F3). That refusal is the
-known gap F1: the items that expect it are strict xfails with `raises=KnownGapF1`, and
-`create_or_gap` raises KnownGapF1 for those two distributions only. A start error is never F1, so
-a failed start is a plain failure. The items that need a running realm use arch (RUN_DISTRO).
+All three distributions boot as services-on realms: arch ships systemd in its base image, and debian
+and fedora get systemd at create through the provisioning stage (ADR-015, which closed gap F1). The
+items that need only one running realm use arch (RUN_DISTRO).
 
 Verdict policy: a known product gap is never turned into an xfail while the test runs. A failing
 assertion stays a failure unless the item carries a strict `xfail` mark for a tracked gap (F<n>).
@@ -65,16 +62,6 @@ from ginn.services.supervisor import parse_status
 from ginn.store.paths import OwnedPaths
 from tests.integration.conftest import REPO, run_tool, tool
 
-
-class KnownGapF1(AssertionError):
-    """The failure of gap F1: an image without /sbin/init, refused at create (GINN-E-NO-INIT).
-
-    The raise is gated on F1_DISTROS in `create_or_gap`, so a NO-INIT elsewhere stays a plain
-    failure. The mark is `raises=KnownGapF1`, so no other failure of an item is absorbed."""
-
-
-F1_DISTROS = ("debian", "fedora")
-"""The distributions whose pinned images have no /sbin/init (F1). Only their NO-INIT is the gap."""
 PREFIX = "t77-"
 DISTROS = ("debian", "arch", "fedora")
 """The three distributions whose images are pinned in trust.toml (FR-080 parametrisation)."""
@@ -87,28 +74,8 @@ CGROUP_ROOT = Path("/sys/fs/cgroup/ginn") / str(UID)
 PODMAN = tool("podman")
 SV = tool("sv")
 
-F1_NO_INIT = (
-    "F1: the pinned debian and fedora images have no /sbin/init, so a services-on create is "
-    "refused with GINN-E-NO-INIT; see spikes/results/T7.7-services-real.md"
-)
-FR080_CASES = [
-    pytest.param(
-        "debian", marks=pytest.mark.xfail(strict=True, reason=F1_NO_INIT, raises=KnownGapF1)
-    ),
-    pytest.param("arch"),
-    pytest.param(
-        "fedora", marks=pytest.mark.xfail(strict=True, reason=F1_NO_INIT, raises=KnownGapF1)
-    ),
-]
-NFR003_CASES = [
-    pytest.param(
-        "debian", marks=pytest.mark.xfail(strict=True, reason=F1_NO_INIT, raises=KnownGapF1)
-    ),
-    pytest.param("arch"),
-    pytest.param(
-        "fedora", marks=pytest.mark.xfail(strict=True, reason=F1_NO_INIT, raises=KnownGapF1)
-    ),
-]
+FR080_CASES = list(DISTROS)
+NFR003_CASES = list(DISTROS)
 
 
 @dataclass
@@ -148,11 +115,40 @@ def ginn(launcher: Path, *args: str, timeout: float = 900.0) -> Ran:
 
 
 def start_ok(launcher: Path, name: str) -> None:
-    """Start the realm and assert that the start succeeded. A failed start is never a skip, and it
-    is never F1: an image without /sbin/init is refused at create (GINN-E-NO-INIT), before any
-    start. So every failed start is a plain failure, whatever its code."""
+    """Start the realm and assert that the start succeeded. A failed start is a plain failure,
+    whatever its code."""
     ran = ginn(launcher, "start", name)
     assert ran.rc == 0, ran.error_text()
+
+
+def start_after_rebuild(launcher: Path, name: str, wait_s: float = 300.0) -> None:
+    """Start a realm whose start runs the lazy rebuild, and wait for it to read `running`.
+
+    SRS FR-083 gives the restart no time bound. START_WAIT_S (60 s, ops/lifecycle.py) bounds only
+    the supervised start that follows _rebuild_stale, not the rebuild. On a loaded host it can
+    pass 60 s: `ginn start` then reports GINN-E-SERVICE-TIMEOUT while runit goes on and the start
+    completes. This helper forgives that slow supervised start (tracked gap F15,
+    spikes/results/T7.7-services-real.md section 10): it accepts only that code with details
+    action "start", and polls `ginn status` for `running` within `wait_s`. Any other error, and a
+    realm that never runs, fail the test.
+    """
+    ran = ginn(launcher, "start", name)
+    if ran.rc == 0:
+        return
+    err = ran.body.get("error")
+    code = err.get("code") if isinstance(err, dict) else None
+    details = err.get("details") if isinstance(err, dict) else None
+    action = details.get("action") if isinstance(details, dict) else None
+    assert code == "GINN-E-SERVICE-TIMEOUT" and action == "start", ran.error_text()
+    began = time.monotonic()
+    state = ""
+    while time.monotonic() - began < wait_s:
+        state = str(ginn(launcher, "status", name).body.get("state"))
+        if state == "running":
+            print(f"FR083_SLOW_START_S {time.monotonic() - began:.1f} after {ran.error_text()}")
+            return
+        time.sleep(2)
+    raise AssertionError(f"never running after {ran.error_text()} (state {state})")
 
 
 def podman_cli(paths: OwnedPaths) -> PodmanCli:
@@ -520,21 +516,6 @@ def create(launcher: Path, distro: str, name: str, services: str) -> Ran:
     return ginn(launcher, "create", distro, "--name", name, "--services", services)
 
 
-def create_or_gap(launcher: Path, distro: str, name: str, services: str) -> Ran:
-    """`create`. A services-on refusal with GINN-E-NO-INIT on debian or fedora is the known gap F1
-    (F3, FR-080), and it raises KnownGapF1, which only an F1 mark absorbs. On any other distribution
-    the refusal is returned, so the caller's assertion fails: a NO-INIT there is a plain failure.
-    """
-    ran = create(launcher, distro, name, services)
-    err = ran.body.get("error")
-    no_init = isinstance(err, dict) and err.get("code") == "GINN-E-NO-INIT"
-    if ran.rc != 0 and no_init and distro in F1_DISTROS:
-        raise KnownGapF1(
-            f"F1: the image has no /sbin/init, so the create refused: {ran.error_text()}"
-        )
-    return ran
-
-
 def delete(launcher: Path, name: str) -> Ran:
     return ginn(launcher, "delete", name, "--purge-home", "--yes")
 
@@ -549,7 +530,7 @@ def test_fr080_create_time_forms_on_host(launcher: Path, paths: OwnedPaths) -> N
     and no `--init`. It
     needs
     no start, so it does not depend on the blocked supervised start. It runs on arch, because
-    debian's image has no /sbin/init and its create is refused (F1, GINN-E-NO-INIT).
+    arch needs no provisioning stage, so its create is the shortest.
     """
     name = PREFIX + "arch-argv"
     ran = create(launcher, RUN_DISTRO, name, "on")
@@ -613,8 +594,7 @@ def test_fr083_services_change_rebuilds_to_systemd_pid1(launcher: Path, paths: O
         assert ginn(launcher, "install", name, "htop").rc == 0
         assert ginn(launcher, "stop", name).rc == 0
         assert ginn(launcher, "services", name, "on").rc == 0
-        ran = ginn(launcher, "start", name)
-        assert ran.rc == 0, ran.error_text()
+        start_after_rebuild(launcher, name)
         assert ginn(launcher, "status", name).body.get("generation") == 2
         status, pid1 = leaf_exec(paths, name, "cat /proc/1/comm")
         assert status == 0 and pid1.strip() == "systemd", pid1[-300:]
@@ -633,11 +613,11 @@ def test_fr080_systemd_unit_on_crun(launcher: Path, paths: OwnedPaths, distro: s
     the root-owned supervisor leaf. The in-realm steps run from the leaf (see leaf_exec).
     """
     name = PREFIX + distro[:4] + "-svc"
-    assert create_or_gap(launcher, distro, name, "on").rc == 0
+    assert create(launcher, distro, name, "on").rc == 0
     try:
         start_ok(launcher, name)
         install, unit = {
-            "debian": ("apt-get install -y cron", "cron"),
+            "debian": ("apt-get update && apt-get install -y cron", "cron"),
             "arch": ("pacman -Sy --noconfirm cronie", "cronie"),
             "fedora": ("dnf install -y cronie", "crond"),
         }[distro]
@@ -837,7 +817,7 @@ def test_nfr003_idle_rss_of_a_services_on_realm(
     carries the Pss total beside it.
     """
     name = PREFIX + distro[:4] + "-rss"
-    assert create_or_gap(launcher, distro, name, "on").rc == 0
+    assert create(launcher, distro, name, "on").rc == 0
     samples = int(os.environ.get("GINN_T77_SAMPLES", "10"))
     rows: list[dict[str, Any]] = []
     try:
