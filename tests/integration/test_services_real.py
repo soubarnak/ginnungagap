@@ -314,7 +314,9 @@ def leaf_exec(
         "#!/bin/sh\n"
         f"export XDG_RUNTIME_DIR={paths.runtime} PATH=/usr/sbin:/usr/bin:/sbin:/bin\n"
         f"{inner} > {shlex.quote(str(out / 'out'))} 2>&1\n"
-        f"echo $? > {shlex.quote(str(out / 'rc'))}\n"
+        # Publish rc by rename: a bare `echo > rc` creates the file empty before the number lands.
+        f"echo $? > {shlex.quote(str(out / 'rc.tmp'))}\n"
+        f"mv {shlex.quote(str(out / 'rc.tmp'))} {shlex.quote(str(out / 'rc'))}\n"
         "exec sleep 3600\n"
     )
     svc_tmp = paths.sv / f".{tag}.tmp"
